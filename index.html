@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AUS200 Pullback Probability Model</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/recharts/2.12.7/Recharts.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #0f172a; color: #e2e8f0; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
+input[type="range"] { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 3px; background: #334155; outline: none; }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 18px; height: 18px; border-radius: 50%; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useMemo } = React;
+const { AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, ResponsiveContainer, Cell } = Recharts;
+
+const RAW_DATA = [-130,-14,-4,1,2,3,3,7,7,10,13,14,15,16,20,21,23,23,23,24,24,25,27,28,30,31,31,32,32,32,32,32,33,34,35,35,35,35,37,37,37,38,40,40,42,42,42,42,42,43,43,43,43,44,44,44,44,44,44,45,45,46,47,48,48,49,49,50,50,50,50,50,51,51,51,52,52,53,53,53,53,53,54,54,54,54,54,54,55,55,55,55,56,57,57,58,58,58,58,60,60,60,61,61,62,62,62,63,63,64,64,64,65,65,65,66,66,67,67,67,69,69,69,70,70,74,74,74,78,78,79,79,80,81,81,82,87,91,91,92,93,93,96,96,97,103,107,110,110,112,123,132];
+
+function calcStats(data, currentLevel, triggerThreshold) {
+  const n = data.length;
+  const sessionsAbove = data.filter(c => c >= currentLevel).length;
+  const sessionsBelow = data.filter(c => c < currentLevel).length;
+  const pCloseAbove = sessionsAbove / n;
+  const sessionsRecovery = data.filter(c => c >= triggerThreshold).length;
+  const pRecovery = sessionsRecovery / n;
+  const expectedClose = data.reduce((a, b) => a + b, 0) / n;
+  const variance = data.reduce((a, c) => a + Math.pow(c - expectedClose, 2), 0) / n;
+  const stdDev = Math.sqrt(variance);
+  const upsideSessions = data.filter(c => c >= currentLevel);
+  const expectedUpside = upsideSessions.length > 0 ? upsideSessions.reduce((a, c) => a + (c - currentLevel), 0) / upsideSessions.length : 0;
+  const downsideSessions = data.filter(c => c < currentLevel);
+  const expectedDownside = downsideSessions.length > 0 ? downsideSessions.reduce((a, c) => a + (currentLevel - c), 0) / downsideSessions.length : 0;
+  const riskReward = expectedDownside > 0 ? expectedUpside / expectedDownside : 99;
+  const edge = (pCloseAbove * expectedUpside) - ((1 - pCloseAbove) * expectedDownside);
+
+  const probCurve = [];
+  for (let lvl = -140; lvl <= 140; lvl += 2) {
+    const count = data.filter(c => c >= lvl).length;
+    probCurve.push({ level: lvl, probability: Math.round((count / n) * 1000) / 10 });
+  }
+
+  const bins = {};
+  const binSize = 10;
+  for (const c of data) {
+    const bin = Math.floor(c / binSize) * binSize;
+    bins[bin] = (bins[bin] || 0) + 1;
+  }
+  const histogram = Object.entries(bins)
+    .map(([bin, count]) => ({ range: String(bin), count, binStart: parseInt(bin) }))
+    .sort((a, b) => a.binStart - b.binStart);
+
+  const pullbackDepth = triggerThreshold - currentLevel;
+  const pullbackRatio = triggerThreshold > 0 ? pullbackDepth / triggerThreshold : 0;
+  let signalScore = 0;
+  if (pCloseAbove > 0.85) signalScore += 30;
+  else if (pCloseAbove > 0.7) signalScore += 20;
+  else if (pCloseAbove > 0.5) signalScore += 10;
+  if (riskReward > 3) signalScore += 25;
+  else if (riskReward > 2) signalScore += 15;
+  else if (riskReward > 1.5) signalScore += 8;
+  if (edge > 15) signalScore += 25;
+  else if (edge > 8) signalScore += 15;
+  else if (edge > 0) signalScore += 5;
+  if (pullbackRatio > 0.4 && pCloseAbove > 0.6) signalScore += 20;
+  else if (pullbackRatio > 0.2 && pCloseAbove > 0.5) signalScore += 10;
+  signalScore = Math.min(100, signalScore);
+
+  return { pCloseAbove, pRecovery, expectedClose, stdDev, expectedUpside, expectedDownside, riskReward, edge, probCurve, histogram, signalScore, sessionsAbove, sessionsBelow, n };
+}
+
+function calcRow(data, level, triggerThreshold) {
+  const n = data.length;
+  const above = data.filter(c => c >= level);
+  const below = data.filter(c => c < level);
+  const p = above.length / n;
+  const eu = above.length > 0 ? above.reduce((a, c) => a + (c - level), 0) / above.length : 0;
+  const ed = below.length > 0 ? below.reduce((a, c) => a + (level - c), 0) / below.length : 0;
+  const rr = ed > 0 ? eu / ed : 99;
+  const eg = (p * eu) - ((1 - p) * ed);
+  return { p, eu, ed, rr, eg, depth: triggerThreshold - level, above: above.length, below: below.length };
+}
+
+function AUS200Model() {
+  const [currentLevel, setCurrentLevel] = useState(20);
+  const [triggerThreshold, setTriggerThreshold] = useState(50);
+
+  const stats = useMemo(() => calcStats(RAW_DATA, currentLevel, triggerThreshold), [currentLevel, triggerThreshold]);
+
+  const getSignalColor = (score) => {
+    if (score >= 75) return "#10b981";
+    if (score >= 50) return "#f59e0b";
+    if (score >= 25) return "#f97316";
+    return "#ef4444";
+  };
+
+  const getSignalLabel = (score) => {
+    if (score >= 75) return "STRONG BUY";
+    if (score >= 50) return "BUY";
+    if (score >= 25) return "WEAK";
+    return "NO EDGE";
+  };
+
+  const pullback = triggerThreshold - currentLevel;
+
+  const refLevels = [];
+  for (let l = -10; l < triggerThreshold; l += 5) refLevels.push(l);
+
+  return (
+    <div style={{ background: "#0f172a", color: "#e2e8f0", minHeight: "100vh", fontFamily: "'Inter', -apple-system, sans-serif", padding: "24px" }}>
+      <div style={{ maxWidth: 960, margin: "0 auto" }}>
+
+        <div style={{ marginBottom: 8 }}>
+          <h1 style={{ fontSize: 22, fontWeight: 700, color: "#f8fafc", margin: 0 }}>AUS200 Pullback Probability Model</h1>
+          <p style={{ fontSize: 13, color: "#94a3b8", margin: "4px 0 0 0" }}>
+            Once intraday high reaches {triggerThreshold}+ pts above day low, model buying pullbacks — {stats.n} sessions
+          </p>
+        </div>
+
+        <div style={{
+          background: `linear-gradient(135deg, ${getSignalColor(stats.signalScore)}22, ${getSignalColor(stats.signalScore)}08)`,
+          border: `1px solid ${getSignalColor(stats.signalScore)}44`,
+          borderRadius: 12, padding: "16px 20px", marginBottom: 20, display: "flex", alignItems: "center", justifyContent: "space-between"
+        }}>
+          <div>
+            <div style={{ fontSize: 13, color: "#94a3b8", marginBottom: 2 }}>
+              Pullback: {triggerThreshold} → {currentLevel} pts ({pullback > 0 ? `-${pullback}` : `+${Math.abs(pullback)}`} pts)
+            </div>
+            <div style={{ fontSize: 28, fontWeight: 800, color: getSignalColor(stats.signalScore), letterSpacing: 1 }}>
+              {getSignalLabel(stats.signalScore)}
+            </div>
+          </div>
+          <div style={{ textAlign: "center" }}>
+            <div style={{ fontSize: 42, fontWeight: 800, color: getSignalColor(stats.signalScore), lineHeight: 1 }}>
+              {Math.round(stats.pCloseAbove * 100)}%
+            </div>
+            <div style={{ fontSize: 12, color: "#94a3b8" }}>close ≥ {currentLevel} pts</div>
+            <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
+              {stats.sessionsAbove} of {stats.n} sessions
+            </div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 24, fontWeight: 700, color: "#a78bfa", lineHeight: 1 }}>
+              {Math.round(stats.pRecovery * 100)}%
+            </div>
+            <div style={{ fontSize: 12, color: "#94a3b8" }}>recover to {triggerThreshold}+ pts</div>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
+          <div style={{ background: "#1e293b", borderRadius: 10, padding: "14px 16px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+              <label style={{ fontSize: 13, color: "#94a3b8", fontWeight: 500 }}>Current Level (pts above day low)</label>
+              <span style={{ fontSize: 15, fontWeight: 700, color: "#60a5fa" }}>{currentLevel} pts</span>
+            </div>
+            <input type="range" min={-30} max={130} value={currentLevel} onChange={e => setCurrentLevel(+e.target.value)}
+              style={{ width: "100%", accentColor: "#3b82f6", cursor: "pointer" }} />
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#64748b" }}>
+              <span>-30</span><span>0</span><span>50</span><span>100</span><span>130</span>
+            </div>
+          </div>
+          <div style={{ background: "#1e293b", borderRadius: 10, padding: "14px 16px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+              <label style={{ fontSize: 13, color: "#94a3b8", fontWeight: 500 }}>Trigger Threshold (intraday high)</label>
+              <span style={{ fontSize: 15, fontWeight: 700, color: "#a78bfa" }}>{triggerThreshold} pts</span>
+            </div>
+            <input type="range" min={30} max={120} value={triggerThreshold} onChange={e => setTriggerThreshold(+e.target.value)}
+              style={{ width: "100%", accentColor: "#8b5cf6", cursor: "pointer" }} />
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#64748b" }}>
+              <span>30</span><span>50</span><span>75</span><span>100</span><span>120</span>
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 20 }}>
+          {[
+            { label: "Expected Close", value: `${Math.round(stats.expectedClose)} pts`, sub: `±${Math.round(stats.stdDev)} std dev`, color: "#60a5fa" },
+            { label: "Avg Upside if Win", value: `+${Math.round(stats.expectedUpside)} pts`, sub: `from ${currentLevel} entry`, color: "#10b981" },
+            { label: "Avg Downside if Lose", value: `-${Math.round(stats.expectedDownside)} pts`, sub: `${stats.sessionsBelow} losing sessions`, color: "#f87171" },
+            { label: "Expected Edge", value: `${stats.edge >= 0 ? "+" : ""}${stats.edge.toFixed(1)} pts`, sub: `R:R = 1:${stats.riskReward.toFixed(1)}`, color: stats.edge >= 0 ? "#10b981" : "#ef4444" },
+          ].map((s, i) => (
+            <div key={i} style={{ background: "#1e293b", borderRadius: 10, padding: "12px 14px" }}>
+              <div style={{ fontSize: 11, color: "#64748b", fontWeight: 500, textTransform: "uppercase", letterSpacing: 0.5 }}>{s.label}</div>
+              <div style={{ fontSize: 22, fontWeight: 700, color: s.color, marginTop: 2 }}>{s.value}</div>
+              <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 1 }}>{s.sub}</div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
+          <div style={{ background: "#1e293b", borderRadius: 10, padding: "14px 16px" }}>
+            <h3 style={{ fontSize: 13, color: "#94a3b8", margin: "0 0 10px 0", fontWeight: 500 }}>P(Close ≥ Level) — Survival Curve</h3>
+            <ResponsiveContainer width="100%" height={230}>
+              <AreaChart data={stats.probCurve}>
+                <defs>
+                  <linearGradient id="probGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#3b82f6" stopOpacity={0.4} />
+                    <stop offset="100%" stopColor="#3b82f6" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                <XAxis dataKey="level" stroke="#64748b" fontSize={10} tickLine={false} label={{ value: "Session Close (pts)", position: "insideBottom", offset: -2, style: { fill: "#64748b", fontSize: 10 } }} />
+                <YAxis stroke="#64748b" fontSize={10} tickLine={false} domain={[0, 100]} unit="%" />
+                <Tooltip contentStyle={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 8, fontSize: 12, color: "#e2e8f0" }}
+                  formatter={(val) => [`${val}%`, "Probability"]} labelFormatter={(l) => `Close ≥ ${l} pts`} />
+                <Area type="stepAfter" dataKey="probability" stroke="#3b82f6" fill="url(#probGrad)" strokeWidth={2} />
+                <ReferenceLine x={currentLevel} stroke="#f59e0b" strokeDasharray="5 3" strokeWidth={2} label={{ value: `← ${currentLevel} pts`, position: "insideTopRight", fill: "#f59e0b", fontSize: 11 }} />
+                <ReferenceLine x={triggerThreshold} stroke="#a78bfa" strokeDasharray="5 3" strokeWidth={1.5} label={{ value: String(triggerThreshold), position: "top", fill: "#a78bfa", fontSize: 11 }} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div style={{ background: "#1e293b", borderRadius: 10, padding: "14px 16px" }}>
+            <h3 style={{ fontSize: 13, color: "#94a3b8", margin: "0 0 10px 0", fontWeight: 500 }}>Session Close Distribution ({stats.n} sessions)</h3>
+            <ResponsiveContainer width="100%" height={230}>
+              <BarChart data={stats.histogram}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                <XAxis dataKey="range" stroke="#64748b" fontSize={10} tickLine={false} label={{ value: "Close (pts, bin start)", position: "insideBottom", offset: -2, style: { fill: "#64748b", fontSize: 10 } }} />
+                <YAxis stroke="#64748b" fontSize={10} tickLine={false} />
+                <Tooltip contentStyle={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 8, fontSize: 12, color: "#e2e8f0" }}
+                  formatter={(val) => [`${val} sessions`, "Count"]}
+                  labelFormatter={(l) => `${l} to ${parseInt(l) + 10} pts`} />
+                <Bar dataKey="count" radius={[3, 3, 0, 0]}>
+                  {stats.histogram.map((entry, idx) => (
+                    <Cell key={idx} fill={entry.binStart >= currentLevel ? "#3b82f6" : "#ef4444"} opacity={entry.binStart >= currentLevel ? 0.85 : 0.6} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div style={{ background: "#1e293b", borderRadius: 10, padding: "14px 16px", marginBottom: 20 }}>
+          <h3 style={{ fontSize: 13, color: "#94a3b8", margin: "0 0 10px 0", fontWeight: 500 }}>
+            Quick Reference — Pullback Buying Levels (trigger: {triggerThreshold} pts)
+          </h3>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid #334155" }}>
+                  {["Buy At", "Pullback", "P(Close ≥)", "Sessions", "Avg Win", "Avg Loss", "R:R", "Edge/Trade", "Signal"].map(h => (
+                    <th key={h} style={{ padding: "6px 8px", color: "#64748b", fontWeight: 500, textAlign: "left", fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5 }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {refLevels.map(lvl => {
+                  const row = calcRow(RAW_DATA, lvl, triggerThreshold);
+                  const isActive = lvl === currentLevel;
+                  const total = row.above + row.below;
+                  return (
+                    <tr key={lvl} onClick={() => setCurrentLevel(lvl)} style={{
+                      borderBottom: "1px solid #0f172a", cursor: "pointer",
+                      background: isActive ? "#3b82f622" : "transparent",
+                      transition: "background 0.15s"
+                    }}
+                      onMouseEnter={e => { if (!isActive) e.currentTarget.style.background = "#334155"; }}
+                      onMouseLeave={e => { if (!isActive) e.currentTarget.style.background = "transparent"; }}
+                    >
+                      <td style={{ padding: "7px 8px", fontWeight: 600, color: isActive ? "#f59e0b" : "#e2e8f0" }}>{lvl} pts</td>
+                      <td style={{ padding: "7px 8px", color: "#94a3b8" }}>{row.depth > 0 ? `-${row.depth}` : `+${Math.abs(row.depth)}`} pts</td>
+                      <td style={{ padding: "7px 8px", fontWeight: 600, color: row.p > 0.8 ? "#10b981" : row.p > 0.6 ? "#f59e0b" : "#ef4444" }}>{Math.round(row.p * 100)}%</td>
+                      <td style={{ padding: "7px 8px", color: "#64748b" }}>{row.above}/{total}</td>
+                      <td style={{ padding: "7px 8px", color: "#10b981" }}>+{Math.round(row.eu)} pts</td>
+                      <td style={{ padding: "7px 8px", color: "#f87171" }}>-{Math.round(row.ed)} pts</td>
+                      <td style={{ padding: "7px 8px", color: row.rr >= 2 ? "#10b981" : row.rr >= 1 ? "#f59e0b" : "#ef4444" }}>1:{row.rr.toFixed(1)}</td>
+                      <td style={{ padding: "7px 8px", fontWeight: 600, color: row.eg >= 0 ? "#10b981" : "#ef4444" }}>{row.eg >= 0 ? "+" : ""}{row.eg.toFixed(1)} pts</td>
+                      <td style={{ padding: "7px 8px" }}>
+                        <span style={{
+                          padding: "2px 8px", borderRadius: 4, fontSize: 10, fontWeight: 700,
+                          background: row.p > 0.8 && row.rr > 2 ? "#10b98133" : row.p > 0.65 && row.eg > 0 ? "#f59e0b33" : "#ef444433",
+                          color: row.p > 0.8 && row.rr > 2 ? "#10b981" : row.p > 0.65 && row.eg > 0 ? "#f59e0b" : "#ef4444"
+                        }}>
+                          {row.p > 0.8 && row.rr > 2 ? "STRONG" : row.p > 0.65 && row.eg > 0 ? "FAIR" : "WEAK"}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style={{ background: "#1e293b", borderRadius: 10, padding: "14px 16px", fontSize: 12, color: "#64748b", lineHeight: 1.6 }}>
+          <strong style={{ color: "#94a3b8" }}>Model Notes</strong>
+          <p style={{ margin: "6px 0 0 0" }}>
+            Empirical distribution from {stats.n} full ASX200 sessions — all sessions equally weighted, no modelling assumptions.
+            P(Close ≥ X) = count of sessions closing at or above X / {stats.n}.
+            "Edge" = P(win) × avg_win − P(loss) × avg_loss, representing expected profit per trade in points.
+            Negative-close sessions (e.g. -130, -14) are fully included, reflecting tail risk from intraday reversals.
+            Click any row in the table to select that entry level. Adjust trigger threshold to model different intraday highs.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.render(<AUS200Model />, document.getElementById('root'));
+</script>
+</body>
+</html>

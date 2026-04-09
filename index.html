@@ -87,7 +87,7 @@ td { padding: 7px 8px; }
   <div class="controls">
     <div class="control-box">
       <div class="control-header">
-        <span class="control-label">Current Level (pts above day low)</span>
+        <span class="control-label">Current Level (pts above ASX open)</span>
         <span class="control-value blue" id="level-val"></span>
       </div>
       <input type="range" id="level-slider" min="-30" max="130" value="20">
@@ -95,7 +95,7 @@ td { padding: 7px 8px; }
     </div>
     <div class="control-box">
       <div class="control-header">
-        <span class="control-label">Trigger Threshold (intraday high)</span>
+        <span class="control-label">Trigger Threshold (pts above open reached)</span>
         <span class="control-value purple" id="trigger-val"></span>
       </div>
       <input type="range" id="trigger-slider" class="purple" min="30" max="120" value="50">
@@ -333,7 +333,7 @@ function drawDist(canvas, currentLvl) {
 function update() {
   document.getElementById('level-val').textContent = currentLevel + ' pts';
   document.getElementById('trigger-val').textContent = triggerThreshold + ' pts';
-  document.getElementById('subtitle').textContent = `Once intraday high reaches ${triggerThreshold}+ pts above day low, model buying pullbacks — ${N} sessions`;
+  document.getElementById('subtitle').textContent = `Once session reaches ${triggerThreshold}+ pts above ASX open, model buying pullbacks — ${N} sessions`;
 
   const row = calcRow(currentLevel);
   const pullback = triggerThreshold - currentLevel;
